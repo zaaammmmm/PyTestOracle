@@ -9,6 +9,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pytest_oracle.config import ConfigError, OracleConfig, load_config, load_criteria
+from pytest_oracle.extractor import (
+    ParseError,
+    extract_production_targets,
+    extract_test_functions,
+)
 from pytest_oracle.git_diff import (
     SKIP_DIRS,
     GitError,
@@ -17,7 +22,7 @@ from pytest_oracle.git_diff import (
     find_git_root,
     list_all_test_files,
 )
-from pytest_oracle.models import Report, ReportMode
+from pytest_oracle.models import FunctionReport, Report, ReportMode
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,7 +88,7 @@ def _normalize_explicit_paths(repo_root: Path, cwd: Path, raw_paths: list[str]) 
     return sorted(set(result))
 
 
-def _render_iteration1_output(
+def _render_output(
     report: Report,
     target_files: list[str],
     fmt: str,
@@ -95,10 +100,11 @@ def _render_iteration1_output(
 
     lines = [
         f"pytest-oracle | mode={report.mode} | base={report.base_ref} | threshold={report.threshold:g}",
-        f"Changed test files ({len(target_files)}):",
+        f"Changed test files ({len(target_files)}), functions ({len(report.functions)}):",
     ]
-    for path in target_files:
-        lines.append(f"  - {path}")
+    for fn in report.functions:
+        targets = ", ".join(fn.paired_targets) if fn.paired_targets else "-"
+        lines.append(f"  - {fn.file}:{fn.lineno} {fn.func_name} (targets: {targets})")
     return "\n".join(lines) + "\n"
 
 
@@ -133,6 +139,9 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
                 load_criteria(default_criteria)
                 mode = "spec-driven"
 
+        changed_lines_map: dict[str, set[int]] | None = None
+        prod_lines_map: dict[str, set[int] | None] = {}
+
         if args.paths:
             base_label = "paths"
             target_files = _normalize_explicit_paths(repo_root, work_dir, args.paths)
@@ -140,27 +149,51 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
             base_label = "all"
             target_files = list_all_test_files(repo_root, cfg.test_patterns)
         else:
-            base_label, changed_lines = collect_changed_lines(
+            base_label, changed_lines_map = collect_changed_lines(
                 repo_root,
                 base_ref=base_override,
                 cached=args.cached,
             )
-            target_files = filter_test_files(changed_lines.keys(), cfg.test_patterns)
+            target_files = filter_test_files(changed_lines_map.keys(), cfg.test_patterns)
+            test_file_set = set(target_files)
+            prod_lines_map = {
+                path: lines
+                for path, lines in changed_lines_map.items()
+                if path not in test_file_set and path.endswith(".py")
+            }
 
-    except (ConfigError, GitError) as exc:
+        prod_targets = extract_production_targets(repo_root, prod_lines_map)
+        extracted_tests = extract_test_functions(
+            repo_root,
+            target_files,
+            changed_lines_map,
+            prod_targets,
+        )
+
+    except (ConfigError, GitError, ParseError) as exc:
         print(f"pytest-oracle error: {exc}", file=sys.stderr)
         return 2
+
+    function_reports = [
+        FunctionReport(
+            file=fn.file,
+            func_name=fn.qualname,
+            lineno=fn.lineno,
+            paired_targets=[pt.target.qualname for pt in fn.paired_targets],
+        )
+        for fn in extracted_tests
+    ]
 
     report = Report(
         mode=mode,
         base_ref=base_label,
         threshold=threshold,
-        functions=[],
+        functions=function_reports,
         criteria_results=[],
         exit_code=0,
     )
 
-    rendered = _render_iteration1_output(report, target_files, fmt)
+    rendered = _render_output(report, target_files, fmt)
     if args.output:
         out_path = Path(args.output)
         if not out_path.is_absolute():
