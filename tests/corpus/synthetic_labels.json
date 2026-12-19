@@ -1,0 +1,53 @@
+{
+  "target_f1": 0.85,
+  "prod_files": ["tests/corpus/prod_sample.py"],
+  "test_files": [
+    "tests/corpus/sample_w01_w05.py",
+    "tests/corpus/sample_w06_w07.py"
+  ],
+  "labels": [
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_pos_no_assert", "certain_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_pos_unconditional_fail", "certain_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_pos_parametrize_no_assert", "certain_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_unk_external_helper", "unknown_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_unk_custom_fixture", "unknown_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "LegacyW01.test_w01_unk_unittest", "unknown_rules": ["W01"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w01_unk_hypothesis", "unknown_rules": ["W01"]},
+
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w02_pos_tuple_assert", "certain_rules": ["W02"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w02_pos_const_true", "certain_rules": ["W02"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w02_pos_const_string", "certain_rules": ["W02"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w02_pos_literal_compare", "certain_rules": ["W02"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w02_unk_eval", "unknown_rules": ["W02"]},
+
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w03_pos_is_not_none", "certain_rules": ["W03"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w03_pos_isinstance", "certain_rules": ["W03"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w03_pos_len_gt_zero", "certain_rules": ["W03"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w03_pos_bare_var", "certain_rules": ["W03"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w03_pos_broad_raises", "certain_rules": ["W03"]},
+
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w04_pos_discarded_return", "certain_rules": ["W04"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w04_pos_unused_result_var", "certain_rules": ["W04"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w04_unk_result_to_external_helper", "unknown_rules": ["W04"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w04_unk_getattr_dynamic", "certain_rules": ["W03"], "unknown_rules": ["W04"]},
+
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w05_pos_same_var", "certain_rules": ["W05"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w05_pos_same_call", "certain_rules": ["W05"]},
+    {"file": "tests/corpus/sample_w01_w05.py", "func_name": "test_w05_pos_same_is", "certain_rules": ["W05"]},
+
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06a_pos_uncalled_attr", "certain_rules": ["W01", "W06"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06b_pos_patch_decorator", "certain_rules": ["W06"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06b_pos_monkeypatch_target", "certain_rules": ["W06"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06b_unk_dynamic_patch", "unknown_rules": ["W06"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06c_pos_mock_only_non_void", "certain_rules": ["W04", "W06"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06c_neg_mock_only_void_target", "certain_rules": ["W04"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w07_pos_except_exception_pass", "certain_rules": ["W07"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w07_pos_bare_except", "certain_rules": ["W07"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w07_pos_except_assertion_error_no_raise", "certain_rules": ["W07"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w07_pos_contextlib_suppress", "certain_rules": ["W07"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_manual_case1a_w02_plus_w03", "certain_rules": ["W02", "W03"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_manual_case1b_single_w02", "certain_rules": ["W02"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_dedup_w07_beats_w02_same_node", "certain_rules": ["W07"]},
+    {"file": "tests/corpus/sample_w06_w07.py", "func_name": "test_w06_cap_multiple_subrules", "certain_rules": ["W04", "W06"]}
+  ]
+}
