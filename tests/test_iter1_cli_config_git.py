@@ -320,7 +320,7 @@ class TestCLIIteration1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_repo(repo)
-            (repo / "tests" / "test_new.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+            (repo / "tests" / "test_new.py").write_text("def test_x():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
 
             stdout = StringIO()
             with patch("sys.stdout", stdout):
@@ -330,7 +330,7 @@ class TestCLIIteration1(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertEqual(payload["mode"], "zero-config")
             self.assertEqual(payload["base_ref"], "main")
-            self.assertEqual(payload["target_files"], ["tests/test_new.py"])
+            self.assertEqual([f["file"] for f in payload["functions"]], ["tests/test_new.py"])
 
     def test_non_git_without_all_returns_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,14 +344,14 @@ class TestCLIIteration1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tests").mkdir()
-            (root / "tests" / "test_demo.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
+            (root / "tests" / "test_demo.py").write_text("def test_ok():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
             out_file = root / "report.json"
 
             code = main(["--all", "--format", "json", "--output", str(out_file)], cwd=root)
             self.assertEqual(code, 0)
             payload = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertEqual(payload["base_ref"], "all")
-            self.assertEqual(payload["target_files"], ["tests/test_demo.py"])
+            self.assertEqual([f["file"] for f in payload["functions"]], ["tests/test_demo.py"])
 
     def test_missing_explicit_criteria_returns_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,7 +367,7 @@ class TestCLIIteration1(unittest.TestCase):
             ext = Path(ext_tmp)
             (ext / "__pycache__").mkdir()
             (ext / "__pycache__" / "test_ignored.py").write_text("x = 1\n", encoding="utf-8")
-            (ext / "test_ext.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
+            (ext / "test_ext.py").write_text("def test_ok():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
 
             stdout = StringIO()
             with patch("sys.stdout", stdout):
@@ -375,8 +375,8 @@ class TestCLIIteration1(unittest.TestCase):
 
             self.assertEqual(code, 0)
             payload = json.loads(stdout.getvalue())
-            self.assertEqual(len(payload["target_files"]), 1)
-            self.assertTrue(payload["target_files"][0].endswith("test_ext.py"))
+            self.assertEqual(len(payload["functions"]), 1)
+            self.assertTrue(payload["functions"][0]["file"].endswith("test_ext.py"))
 
 
 if __name__ == "__main__":

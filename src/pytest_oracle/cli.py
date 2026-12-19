@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
-from pytest_oracle.config import ConfigError, OracleConfig, load_config, load_criteria
+from pytest_oracle.config import ConfigError, CriteriaSpec, OracleConfig, load_config, load_criteria
+from pytest_oracle.criteria import (
+    evaluate_criteria,
+    has_w08_gate_failure,
+    tests_allowing_type_or_presence,
+    zero_config_criteria_results,
+)
+from pytest_oracle.extractor import (
+    ParseError,
+    extract_production_targets,
+    extract_test_functions,
+)
+from pytest_oracle.formatters import format_report
 from pytest_oracle.git_diff import (
     SKIP_DIRS,
     GitError,
@@ -17,7 +27,9 @@ from pytest_oracle.git_diff import (
     find_git_root,
     list_all_test_files,
 )
-from pytest_oracle.models import Report, ReportMode
+from pytest_oracle.models import ExitCode, FunctionReport, Report, ReportMode
+from pytest_oracle.rules import evaluate_rules
+from pytest_oracle.scorer import score_function
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,25 +95,6 @@ def _normalize_explicit_paths(repo_root: Path, cwd: Path, raw_paths: list[str]) 
     return sorted(set(result))
 
 
-def _render_iteration1_output(
-    report: Report,
-    target_files: list[str],
-    fmt: str,
-) -> str:
-    if fmt == "json":
-        payload = asdict(report)
-        payload["target_files"] = target_files
-        return json.dumps(payload, indent=2, sort_keys=True) + "\n"
-
-    lines = [
-        f"pytest-oracle | mode={report.mode} | base={report.base_ref} | threshold={report.threshold:g}",
-        f"Changed test files ({len(target_files)}):",
-    ]
-    for path in target_files:
-        lines.append(f"  - {path}")
-    return "\n".join(lines) + "\n"
-
-
 def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -121,17 +114,24 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
 
         # Mode detection: Zero-Config vs Spec-Driven.
         mode: ReportMode = "zero-config"
+        criteria_spec: CriteriaSpec | None = None
+        criteria_uri = cfg.criteria_file.replace("\\", "/")
         if args.criteria is not None:
             criteria_path = Path(args.criteria)
             if not criteria_path.is_absolute():
                 criteria_path = (work_dir / criteria_path).resolve()
-            load_criteria(criteria_path)
+            criteria_spec = load_criteria(criteria_path)
+            criteria_uri = _to_report_path(criteria_path, repo_root)
             mode = "spec-driven"
         else:
             default_criteria = repo_root / cfg.criteria_file
             if default_criteria.is_file():
-                load_criteria(default_criteria)
+                criteria_spec = load_criteria(default_criteria)
+                criteria_uri = _to_report_path(default_criteria, repo_root)
                 mode = "spec-driven"
+
+        changed_lines_map: dict[str, set[int]] | None = None
+        prod_lines_map: dict[str, set[int] | None] = {}
 
         if args.paths:
             base_label = "paths"
@@ -140,27 +140,66 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
             base_label = "all"
             target_files = list_all_test_files(repo_root, cfg.test_patterns)
         else:
-            base_label, changed_lines = collect_changed_lines(
+            base_label, changed_lines_map = collect_changed_lines(
                 repo_root,
                 base_ref=base_override,
                 cached=args.cached,
             )
-            target_files = filter_test_files(changed_lines.keys(), cfg.test_patterns)
+            target_files = filter_test_files(changed_lines_map.keys(), cfg.test_patterns)
+            test_file_set = set(target_files)
+            prod_lines_map = {
+                path: lines
+                for path, lines in changed_lines_map.items()
+                if path not in test_file_set and path.endswith(".py")
+            }
 
-    except (ConfigError, GitError) as exc:
+        prod_targets = extract_production_targets(repo_root, prod_lines_map)
+        extracted_tests = extract_test_functions(
+            repo_root,
+            target_files,
+            changed_lines_map,
+            prod_targets,
+        )
+
+        allow_shallow: set[tuple[str, str]] = set()
+        if criteria_spec is not None:
+            # Suite-level scan for W08 so unchanged linked tests are never falsely uncovered.
+            suite_files = list_all_test_files(repo_root, cfg.test_patterns)
+            if args.paths:
+                suite_files = sorted(set(suite_files) | set(target_files))
+            suite_tests = extract_test_functions(repo_root, suite_files, None, prod_targets)
+            allow_shallow = tests_allowing_type_or_presence(criteria_spec, suite_tests)
+            criteria_results = evaluate_criteria(criteria_spec, suite_tests, prod_targets=prod_targets)
+        else:
+            criteria_results = zero_config_criteria_results()
+
+    except (ConfigError, GitError, ParseError) as exc:
         print(f"pytest-oracle error: {exc}", file=sys.stderr)
         return 2
+
+    function_reports: list[FunctionReport] = []
+    for fn in extracted_tests:
+        oracles, raw_findings = evaluate_rules(
+            fn,
+            prod_targets=prod_targets,
+            allow_type_or_presence=(fn.file, fn.qualname) in allow_shallow,
+        )
+        function_reports.append(score_function(fn, oracles, raw_findings))
+
+    gate_failed = any(fn.owi_min >= threshold for fn in function_reports) or has_w08_gate_failure(criteria_results)
+    exit_code: ExitCode = 1 if gate_failed else 0
 
     report = Report(
         mode=mode,
         base_ref=base_label,
         threshold=threshold,
-        functions=[],
-        criteria_results=[],
-        exit_code=0,
+        functions=function_reports,
+        criteria_results=criteria_results,
+        exit_code=exit_code,
     )
 
-    rendered = _render_iteration1_output(report, target_files, fmt)
+    use_color = fmt == "rich" and args.output is None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    rendered = format_report(report, fmt, criteria_uri=criteria_uri, use_color=use_color)
     if args.output:
         out_path = Path(args.output)
         if not out_path.is_absolute():

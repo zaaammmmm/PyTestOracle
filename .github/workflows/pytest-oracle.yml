@@ -1,0 +1,43 @@
+name: PyTestOracle Quality Gate
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master, development]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  pytest-oracle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history for merge-base diff
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyTestOracle
+        run: python -m pip install --upgrade pip && pip install .
+
+      - name: Run PyTestOracle (SARIF v2.1.0)
+        id: oracle
+        continue-on-error: true
+        run: pytest-oracle --format sarif --output results.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always() && hashFiles('results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+
+      - name: Enforce PyTestOracle Quality Gate
+        if: steps.oracle.outcome == 'failure'
+        run: exit 1
