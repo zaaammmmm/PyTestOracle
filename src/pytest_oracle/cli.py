@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
 from pytest_oracle.config import ConfigError, CriteriaSpec, OracleConfig, load_config, load_criteria
@@ -20,6 +18,7 @@ from pytest_oracle.extractor import (
     extract_production_targets,
     extract_test_functions,
 )
+from pytest_oracle.formatters import format_report
 from pytest_oracle.git_diff import (
     SKIP_DIRS,
     GitError,
@@ -96,34 +95,6 @@ def _normalize_explicit_paths(repo_root: Path, cwd: Path, raw_paths: list[str]) 
     return sorted(set(result))
 
 
-def _render_output(
-    report: Report,
-    target_files: list[str],
-    fmt: str,
-) -> str:
-    if fmt == "json":
-        payload = asdict(report)
-        payload["target_files"] = target_files
-        return json.dumps(payload, indent=2, sort_keys=True) + "\n"
-
-    lines = [
-        f"pytest-oracle | mode={report.mode} | base={report.base_ref} | threshold={report.threshold:g}",
-        f"Changed test files ({len(target_files)}), functions ({len(report.functions)}):",
-    ]
-    for fn in report.functions:
-        targets = ", ".join(fn.paired_targets) if fn.paired_targets else "-"
-        rules = ", ".join(f"{f.rule_id}({f.status})" for f in fn.findings) if fn.findings else "clean"
-        lines.append(
-            f"  - {fn.file}:{fn.lineno} {fn.func_name} "
-            f"OWI=[{fn.owi_min:.1f}, {fn.owi_max:.1f}] [targets: {targets}] -> {rules}"
-        )
-    if report.criteria_results:
-        lines.append(f"Criteria W08 ({len(report.criteria_results)}):")
-        for crit in report.criteria_results:
-            lines.append(f"  - {crit.id} ({crit.kind}): {crit.status} — {crit.reason}")
-    return "\n".join(lines) + "\n"
-
-
 def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -144,16 +115,19 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
         # Mode detection: Zero-Config vs Spec-Driven.
         mode: ReportMode = "zero-config"
         criteria_spec: CriteriaSpec | None = None
+        criteria_uri = cfg.criteria_file.replace("\\", "/")
         if args.criteria is not None:
             criteria_path = Path(args.criteria)
             if not criteria_path.is_absolute():
                 criteria_path = (work_dir / criteria_path).resolve()
             criteria_spec = load_criteria(criteria_path)
+            criteria_uri = _to_report_path(criteria_path, repo_root)
             mode = "spec-driven"
         else:
             default_criteria = repo_root / cfg.criteria_file
             if default_criteria.is_file():
                 criteria_spec = load_criteria(default_criteria)
+                criteria_uri = _to_report_path(default_criteria, repo_root)
                 mode = "spec-driven"
 
         changed_lines_map: dict[str, set[int]] | None = None
@@ -224,7 +198,8 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
         exit_code=exit_code,
     )
 
-    rendered = _render_output(report, target_files, fmt)
+    use_color = fmt == "rich" and args.output is None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    rendered = format_report(report, fmt, criteria_uri=criteria_uri, use_color=use_color)
     if args.output:
         out_path = Path(args.output)
         if not out_path.is_absolute():

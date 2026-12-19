@@ -1,0 +1,7 @@
+- id: pytest-oracle
+  name: PyTestOracle (Test Oracle Static Analyzer)
+  description: Detect weak test oracles (W01-W08) in staged Python pytest unit tests without executing code.
+  entry: pytest-oracle --cached
+  language: python
+  types: [python]
+  pass_filenames: false
