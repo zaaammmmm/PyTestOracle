@@ -16,6 +16,7 @@ venv/
 .coverage
 coverage.xml
 htmlcov/
+eval/
 
 # Python artifacts
 __pycache__/
