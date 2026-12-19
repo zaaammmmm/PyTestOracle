@@ -320,7 +320,7 @@ class TestCLIIteration1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             _init_repo(repo)
-            (repo / "tests" / "test_new.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+            (repo / "tests" / "test_new.py").write_text("def test_x():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
 
             stdout = StringIO()
             with patch("sys.stdout", stdout):
@@ -344,7 +344,7 @@ class TestCLIIteration1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tests").mkdir()
-            (root / "tests" / "test_demo.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
+            (root / "tests" / "test_demo.py").write_text("def test_ok():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
             out_file = root / "report.json"
 
             code = main(["--all", "--format", "json", "--output", str(out_file)], cwd=root)
@@ -367,7 +367,7 @@ class TestCLIIteration1(unittest.TestCase):
             ext = Path(ext_tmp)
             (ext / "__pycache__").mkdir()
             (ext / "__pycache__" / "test_ignored.py").write_text("x = 1\n", encoding="utf-8")
-            (ext / "test_ext.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
+            (ext / "test_ext.py").write_text("def test_ok():\n    val = 2 + 2\n    assert val == 4\n", encoding="utf-8")
 
             stdout = StringIO()
             with patch("sys.stdout", stdout):

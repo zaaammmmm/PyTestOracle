@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from pytest_oracle.extractor import extract_production_targets, extract_test_functions
-from pytest_oracle.rules import evaluate_rules_w01_w05
+from pytest_oracle.rules import evaluate_rules
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROD_REL = "tests/corpus/prod_sample.py"
@@ -63,7 +63,7 @@ class TestRulesW01ToW05Corpus(unittest.TestCase):
         prod_targets = extract_production_targets(REPO_ROOT, {PROD_REL: None})
         cls.extracted = extract_test_functions(REPO_ROOT, [CORPUS_REL], None, prod_targets)
         cls.by_name = {fn.qualname: fn for fn in cls.extracted}
-        cls.results = {fn.qualname: evaluate_rules_w01_w05(fn) for fn in cls.extracted}
+        cls.results = {fn.qualname: evaluate_rules(fn) for fn in cls.extracted}
 
     def test_synthetic_corpus_certain_f1_meets_nfr06(self) -> None:
         predicted_certain: set[tuple[str, str]] = set()
@@ -105,7 +105,7 @@ class TestRulesW01ToW05Corpus(unittest.TestCase):
 
     def test_w03_becomes_unknown_when_criteria_allows_type_or_presence(self) -> None:
         fn = self.by_name["test_w03_pos_is_not_none"]
-        _, findings = evaluate_rules_w01_w05(fn, allow_type_or_presence=True)
+        _, findings = evaluate_rules(fn, allow_type_or_presence=True)
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].rule_id, "W03")
         self.assertEqual(findings[0].status, "unknown")

@@ -1,4 +1,4 @@
-"""Deterministic AST rule engine (W01-W05 in Iteration 3; W06-W07 added in Iteration 4)."""
+"""Deterministic AST rule engine (W01-W07)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import ast
 from dataclasses import dataclass
 from typing import Literal
 
-from pytest_oracle.extractor import ExtractedTestFunction, FuncNode, PairedTarget
+from pytest_oracle.extractor import ExtractedTestFunction, FuncNode, PairedTarget, ProductionTarget
 from pytest_oracle.models import Finding
 
 BUILTIN_PYTEST_FIXTURES: frozenset[str] = frozenset(
@@ -974,12 +974,458 @@ def check_w05(fn: ExtractedTestFunction, oracles: list[OracleNode]) -> list[Find
     return findings
 
 
-def evaluate_rules_w01_w05(
+MOCK_ASSERT_ATTR_PREFIXES: tuple[str, ...] = (
+    "assert_called",
+    "assert_not_called",
+    "assert_any_call",
+    "assert_has_calls",
+    "assert_awaited",
+    "assert_not_awaited",
+    "assert_any_await",
+    "assert_has_awaits",
+)
+
+SWALLOWED_EXCEPTIONS: frozenset[str] = frozenset({"Exception", "BaseException", "AssertionError"})
+
+
+def _iter_scoped_stmts(func: FuncNode) -> list[ast.stmt]:
+    """Collect all statements in `func` without descending into nested defs/classes."""
+    stmts: list[ast.stmt] = []
+
+    class _Visitor(ast.NodeVisitor):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+        def generic_visit(self, node: ast.AST) -> None:
+            if isinstance(node, ast.stmt):
+                stmts.append(node)
+            super().generic_visit(node)
+
+    v = _Visitor()
+    for stmt in func.body:
+        v.visit(stmt)
+    return stmts
+
+
+def _patch_call_kind(call: ast.Call) -> Literal["patch_str", "patch_obj", "monkeypatch", None]:
+    fn = call.func
+    if isinstance(fn, ast.Name) and fn.id == "patch":
+        return "patch_str"
+    if isinstance(fn, ast.Attribute):
+        if fn.attr == "patch":
+            return "patch_str"
+        if fn.attr == "object" and isinstance(fn.value, ast.Name) and fn.value.id == "patch":
+            return "patch_obj"
+        if fn.attr == "object" and isinstance(fn.value, ast.Attribute) and fn.value.attr == "patch":
+            return "patch_obj"
+        if fn.attr == "setattr":
+            return "monkeypatch"
+    return None
+
+
+def _string_patch_matches_target(patch_str: str, target: ProductionTarget) -> bool:
+    if patch_str == target.name or patch_str == target.qualname:
+        return True
+    if not (patch_str.endswith(f".{target.name}") or patch_str.endswith(f".{target.qualname}")):
+        return False
+    prefix = patch_str.rsplit(".", 1)[0]
+    if target.class_name and prefix.endswith(f".{target.class_name}"):
+        prefix = prefix.rsplit(".", 1)[0]
+    for cand in target.module_candidates:
+        if prefix == cand or prefix.endswith(f".{cand}") or cand.endswith(f".{prefix}"):
+            return True
+    return False
+
+
+def _obj_patch_matches_target(
+    obj_expr: ast.expr,
+    attr_name: str,
+    target: ProductionTarget,
+    fn: ExtractedTestFunction,
+) -> bool:
+    if attr_name != target.name:
+        return False
+    if not isinstance(obj_expr, ast.Name):
+        return False
+    obj_id = obj_expr.id
+    # Direct class match (`patch.object(Cart, "save")`)
+    if target.class_name and obj_id == target.class_name:
+        return True
+    # Module import match (`monkeypatch.setattr(pricing, "discount", ...)`)
+    mod_name = fn.imports.module_imports.get(obj_id)
+    if mod_name and any(
+        mod_name == c or mod_name.endswith(f".{c}") or c.endswith(f".{mod_name}")
+        for c in target.module_candidates
+    ):
+        return True
+    sym = fn.imports.symbol_imports.get(obj_id)
+    if sym is not None:
+        parent_mod, sym_name = sym
+        combined = f"{parent_mod}.{sym_name}" if parent_mod else sym_name
+        if sym_name == target.class_name or any(
+            combined == c or combined.endswith(f".{c}") or c.endswith(f".{combined}")
+            for c in target.module_candidates
+        ):
+            return True
+    return False
+
+
+def check_w06(
+    fn: ExtractedTestFunction,
+    oracles: list[OracleNode],
+    prod_targets: list[ProductionTarget] | None = None,
+) -> list[Finding]:
+    """W06: Broken Mock / Over-Mocking (W06a=50, W06b=50, W06c=30, family cap C=50)."""
+    findings: list[Finding] = []
+    targets = prod_targets if prod_targets is not None else [pt.target for pt in fn.paired_targets]
+
+    # W06a: bare `mock.assert_called*` attribute access without `()`
+    for scope_fn in (fn.node, *fn.local_helpers):
+        for stmt in _iter_scoped_stmts(scope_fn):
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Attribute):
+                attr = stmt.value.attr
+                if attr.startswith(MOCK_ASSERT_ATTR_PREFIXES):
+                    findings.append(
+                        Finding(
+                            rule_id="W06a",
+                            file=fn.file,
+                            func_name=fn.qualname,
+                            lineno=stmt.value.lineno,
+                            end_lineno=_node_end_lineno(stmt.value),
+                            col_offset=stmt.value.col_offset,
+                            confidence_q=1.0,
+                            status="certain",
+                            reason=f"Mock assertion attribute `{attr}` accessed without calling `()` (silent pass)",
+                            node_key=make_node_key(fn.file, stmt.value),
+                        )
+                    )
+
+    # W06b: patch / monkeypatch.setattr replacing a changed production target
+    patch_calls: list[ast.Call] = []
+    if targets:
+        patch_calls = [dec for dec in fn.node.decorator_list if isinstance(dec, ast.Call)]
+        for scope_fn in (fn.node, *fn.local_helpers):
+            patch_calls.extend(_iter_scoped_calls(scope_fn))
+
+    seen_patch_keys: set[str] = set()
+    for call in patch_calls:
+        kind = _patch_call_kind(call)
+        if kind is None:
+            continue
+        key = make_node_key(fn.file, call)
+        if key in seen_patch_keys:
+            continue
+
+        if kind == "patch_str" and call.args:
+            arg0 = call.args[0]
+            if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                for target in targets:
+                    if _string_patch_matches_target(arg0.value, target):
+                        seen_patch_keys.add(key)
+                        findings.append(
+                            Finding(
+                                rule_id="W06b",
+                                file=fn.file,
+                                func_name=fn.qualname,
+                                lineno=call.lineno,
+                                end_lineno=_node_end_lineno(call),
+                                col_offset=call.col_offset,
+                                confidence_q=1.0,
+                                status="certain",
+                                reason=f"patch() replaces changed production target `{target.qualname}`",
+                                node_key=key,
+                            )
+                        )
+                        break
+            else:
+                seen_patch_keys.add(key)
+                findings.append(
+                    Finding(
+                        rule_id="W06b",
+                        file=fn.file,
+                        func_name=fn.qualname,
+                        lineno=call.lineno,
+                        end_lineno=_node_end_lineno(call),
+                        col_offset=call.col_offset,
+                        confidence_q=1.0,
+                        status="unknown",
+                        reason="Dynamic patch() target string cannot be resolved statically",
+                        node_key=key,
+                    )
+                )
+
+        elif kind in {"patch_obj", "monkeypatch"} and call.args:
+            # Handle 2-arg string form: monkeypatch.setattr("pkg.mod.fn", fake)
+            if kind == "monkeypatch" and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                for target in targets:
+                    if _string_patch_matches_target(call.args[0].value, target):
+                        seen_patch_keys.add(key)
+                        findings.append(
+                            Finding(
+                                rule_id="W06b",
+                                file=fn.file,
+                                func_name=fn.qualname,
+                                lineno=call.lineno,
+                                end_lineno=_node_end_lineno(call),
+                                col_offset=call.col_offset,
+                                confidence_q=1.0,
+                                status="certain",
+                                reason=f"monkeypatch.setattr() replaces changed production target `{target.qualname}`",
+                                node_key=key,
+                            )
+                        )
+                        break
+                continue
+
+            if len(call.args) >= 2:
+                obj_arg, attr_arg = call.args[0], call.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    for target in targets:
+                        if _obj_patch_matches_target(obj_arg, attr_arg.value, target, fn):
+                            seen_patch_keys.add(key)
+                            findings.append(
+                                Finding(
+                                    rule_id="W06b",
+                                    file=fn.file,
+                                    func_name=fn.qualname,
+                                    lineno=call.lineno,
+                                    end_lineno=_node_end_lineno(call),
+                                    col_offset=call.col_offset,
+                                    confidence_q=1.0,
+                                    status="certain",
+                                    reason=f"Mock patch replaces changed production target `{target.qualname}`",
+                                    node_key=key,
+                                )
+                            )
+                            break
+                elif not isinstance(attr_arg, ast.Constant):
+                    seen_patch_keys.add(key)
+                    findings.append(
+                        Finding(
+                            rule_id="W06b",
+                            file=fn.file,
+                            func_name=fn.qualname,
+                            lineno=call.lineno,
+                            end_lineno=_node_end_lineno(call),
+                            col_offset=call.col_offset,
+                            confidence_q=1.0,
+                            status="unknown",
+                            reason="Dynamic attribute name in patch/monkeypatch cannot be resolved statically",
+                            node_key=key,
+                        )
+                    )
+
+    # W06c: mock-only assertions when paired production target is non-void
+    if oracles and all(o.kind == "mock_assert" for o in oracles):
+        non_void_paired = [pt for pt in fn.paired_targets if pt.target.is_non_void]
+        if non_void_paired:
+            certain_nv = [pt for pt in non_void_paired if not pt.ambiguous]
+            anchor = oracles[0].node
+            if certain_nv:
+                findings.append(
+                    Finding(
+                        rule_id="W06c",
+                        file=fn.file,
+                        func_name=fn.qualname,
+                        lineno=getattr(anchor, "lineno", fn.lineno),
+                        end_lineno=_node_end_lineno(anchor),
+                        col_offset=getattr(anchor, "col_offset", 0),
+                        confidence_q=1.0,
+                        status="certain",
+                        reason=(
+                            f"Only mock interactions are asserted while non-void target "
+                            f"`{certain_nv[0].target.qualname}` return value is unchecked"
+                        ),
+                        node_key=make_node_key(fn.file, anchor),
+                    )
+                )
+            else:
+                findings.append(
+                    Finding(
+                        rule_id="W06c",
+                        file=fn.file,
+                        func_name=fn.qualname,
+                        lineno=getattr(anchor, "lineno", fn.lineno),
+                        end_lineno=_node_end_lineno(anchor),
+                        col_offset=getattr(anchor, "col_offset", 0),
+                        confidence_q=0.6,
+                        status="unknown",
+                        reason=f"Only mock interactions are asserted on ambiguous target `{non_void_paired[0].target.qualname}`",
+                        node_key=make_node_key(fn.file, anchor),
+                    )
+                )
+
+    return findings
+
+
+def _handler_catches_assertion_error(handler: ast.ExceptHandler) -> bool:
+    if handler.type is None:
+        return True
+    if isinstance(handler.type, ast.Name):
+        return handler.type.id in SWALLOWED_EXCEPTIONS
+    if isinstance(handler.type, ast.Tuple):
+        return any(
+            isinstance(elt, ast.Name) and elt.id in SWALLOWED_EXCEPTIONS
+            for elt in handler.type.elts
+        )
+    return False
+
+
+def _handler_reraises_or_fails(handler: ast.ExceptHandler) -> bool:
+    found = False
+
+    class _RaiseFinder(ast.NodeVisitor):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+        def visit_Raise(self, node: ast.Raise) -> None:
+            nonlocal found
+            found = True
+
+        def visit_Call(self, node: ast.Call) -> None:
+            nonlocal found
+            if _is_pytest_call(node, frozenset({"fail"})):
+                found = True
+            self.generic_visit(node)
+
+    v = _RaiseFinder()
+    for stmt in handler.body:
+        v.visit(stmt)
+        if found:
+            return True
+    return False
+
+
+def _suppress_call_swallows_assertion(call: ast.Call) -> Literal["certain", "unknown", None]:
+    fn = call.func
+    is_suppress = (
+        (isinstance(fn, ast.Name) and fn.id == "suppress")
+        or (isinstance(fn, ast.Attribute) and fn.attr == "suppress")
+    )
+    if not is_suppress:
+        return None
+    for arg in call.args:
+        if isinstance(arg, ast.Name) and arg.id in SWALLOWED_EXCEPTIONS:
+            return "certain"
+        if not isinstance(arg, ast.Name):
+            return "unknown"
+    return None
+
+
+def _oracles_inside_stmts(stmts: list[ast.stmt], oracle_by_id: dict[int, OracleNode]) -> list[OracleNode]:
+    found: list[OracleNode] = []
+    seen: set[int] = set()
+
+    class _Finder(ast.NodeVisitor):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+        def generic_visit(self, node: ast.AST) -> None:
+            nid = id(node)
+            if nid in oracle_by_id and nid not in seen:
+                seen.add(nid)
+                found.append(oracle_by_id[nid])
+            super().generic_visit(node)
+
+    v = _Finder()
+    for stmt in stmts:
+        v.visit(stmt)
+    return found
+
+
+def check_w07(fn: ExtractedTestFunction, oracles: list[OracleNode]) -> list[Finding]:
+    """W07: Swallowed Oracle (proportional, W=65, C=65)."""
+    if not oracles:
+        return []
+
+    oracle_by_id = {id(o.node): o for o in oracles}
+    findings: list[Finding] = []
+    flagged_keys: set[str] = set()
+
+    for scope_fn in (fn.node, *fn.local_helpers):
+        for stmt in _iter_scoped_stmts(scope_fn):
+            if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+                swallows = any(
+                    _handler_catches_assertion_error(h) and not _handler_reraises_or_fails(h)
+                    for h in stmt.handlers
+                )
+                if not swallows:
+                    continue
+                for oracle in _oracles_inside_stmts(stmt.body, oracle_by_id):
+                    key = make_node_key(fn.file, oracle.node)
+                    if key in flagged_keys:
+                        continue
+                    flagged_keys.add(key)
+                    findings.append(
+                        Finding(
+                            rule_id="W07",
+                            file=fn.file,
+                            func_name=fn.qualname,
+                            lineno=getattr(oracle.node, "lineno", fn.lineno),
+                            end_lineno=_node_end_lineno(oracle.node),
+                            col_offset=getattr(oracle.node, "col_offset", 0),
+                            confidence_q=1.0,
+                            status="certain",
+                            reason="Oracle inside try block is swallowed by except handler without re-raise",
+                            node_key=key,
+                        )
+                    )
+
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    if not isinstance(item.context_expr, ast.Call):
+                        continue
+                    sup = _suppress_call_swallows_assertion(item.context_expr)
+                    if sup is None:
+                        continue
+                    for oracle in _oracles_inside_stmts(stmt.body, oracle_by_id):
+                        key = make_node_key(fn.file, oracle.node)
+                        if key in flagged_keys:
+                            continue
+                        flagged_keys.add(key)
+                        findings.append(
+                            Finding(
+                                rule_id="W07",
+                                file=fn.file,
+                                func_name=fn.qualname,
+                                lineno=getattr(oracle.node, "lineno", fn.lineno),
+                                end_lineno=_node_end_lineno(oracle.node),
+                                col_offset=getattr(oracle.node, "col_offset", 0),
+                                confidence_q=1.0,
+                                status=sup,
+                                reason="Oracle inside contextlib.suppress() may be silently swallowed",
+                                node_key=key,
+                            )
+                        )
+
+    return findings
+
+
+def evaluate_rules(
     fn: ExtractedTestFunction,
     *,
+    prod_targets: list[ProductionTarget] | None = None,
     allow_type_or_presence: bool = False,
 ) -> tuple[list[OracleNode], list[Finding]]:
-    """Run rules W01-W05 on one extracted test function, returning (oracles, sorted findings)."""
+    """Run all function-level rules W01-W07 on one extracted test function."""
     oracles = collect_oracle_nodes(fn)
     if fn.is_unittest_case or fn.is_hypothesis:
         return oracles, check_w01(fn, oracles)
@@ -990,5 +1436,7 @@ def evaluate_rules_w01_w05(
     findings.extend(check_w03(fn, oracles, allow_type_or_presence=allow_type_or_presence))
     findings.extend(check_w04(fn, oracles))
     findings.extend(check_w05(fn, oracles))
+    findings.extend(check_w06(fn, oracles, prod_targets=prod_targets))
+    findings.extend(check_w07(fn, oracles))
     findings.sort(key=lambda f: (f.lineno, f.col_offset, f.rule_id))
     return oracles, findings

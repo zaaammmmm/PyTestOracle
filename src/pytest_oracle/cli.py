@@ -22,8 +22,9 @@ from pytest_oracle.git_diff import (
     find_git_root,
     list_all_test_files,
 )
-from pytest_oracle.models import FunctionReport, Report, ReportMode
-from pytest_oracle.rules import evaluate_rules_w01_w05
+from pytest_oracle.models import ExitCode, FunctionReport, Report, ReportMode
+from pytest_oracle.rules import evaluate_rules
+from pytest_oracle.scorer import score_function
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -106,7 +107,10 @@ def _render_output(
     for fn in report.functions:
         targets = ", ".join(fn.paired_targets) if fn.paired_targets else "-"
         rules = ", ".join(f"{f.rule_id}({f.status})" for f in fn.findings) if fn.findings else "clean"
-        lines.append(f"  - {fn.file}:{fn.lineno} {fn.func_name} [targets: {targets}] -> {rules}")
+        lines.append(
+            f"  - {fn.file}:{fn.lineno} {fn.func_name} "
+            f"OWI=[{fn.owi_min:.1f}, {fn.owi_max:.1f}] [targets: {targets}] -> {rules}"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -178,17 +182,11 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
 
     function_reports: list[FunctionReport] = []
     for fn in extracted_tests:
-        _, findings = evaluate_rules_w01_w05(fn)
-        function_reports.append(
-            FunctionReport(
-                file=fn.file,
-                func_name=fn.qualname,
-                lineno=fn.lineno,
-                paired_targets=[pt.target.qualname for pt in fn.paired_targets],
-                findings=findings,
-                has_unknown=any(f.status == "unknown" for f in findings),
-            )
-        )
+        oracles, raw_findings = evaluate_rules(fn, prod_targets=prod_targets)
+        function_reports.append(score_function(fn, oracles, raw_findings))
+
+    gate_failed = any(fn.owi_min >= threshold for fn in function_reports)
+    exit_code: ExitCode = 1 if gate_failed else 0
 
     report = Report(
         mode=mode,
@@ -196,7 +194,7 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
         threshold=threshold,
         functions=function_reports,
         criteria_results=[],
-        exit_code=0,
+        exit_code=exit_code,
     )
 
     rendered = _render_output(report, target_files, fmt)
