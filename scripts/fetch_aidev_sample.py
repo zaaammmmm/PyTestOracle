@@ -1,11 +1,13 @@
-"""Fetch a small, AST-valid pytest sample from Hugging Face `hao-li/AIDev` (pr_commit_details).
+"""Fetch a curated, AST-valid pytest sample from Python repos in `hao-li/AIDev`.
 
-Uses Python stdlib `urllib.request` only (zero extra dependencies, no multi-GB parquet download).
-Inclusion criteria (documented for NFR-06):
-  1. File status == "added" (self-contained new test file in unified diff patch).
-  2. Filename matches `test_*.py` or `*_test.py`.
-  3. Reconstructed Python source parses cleanly with `ast.parse()` (Python 3.11+).
-  4. Contains at least one `test_*` function or method.
+Uses Python stdlib `urllib.request` only (zero extra dependencies, avoids 11.8 GB parquet):
+  1. Queries Hugging Face Datasets Server (`hao-li/AIDev`, config=`repository`, split=`train`)
+     for repositories with `language == "Python"`.
+  2. Inspects recent PRs on those repositories via the public GitHub REST API, prioritizing
+     PRs with AI coding agent signals (Copilot, Codex, Claude, Cursor, Devin, Jules, bot/agent)
+     and downloading added `test_*.py` / `*_test.py` files.
+  3. Validates each file with `ast.parse()` (Python 3.11+) and `extract_test_functions()`.
+  4. Saves files under `eval/aidev_sample/` and writes a ground-truth template to `eval/aidev_labels.json`.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +26,18 @@ from pytest_oracle.rules import evaluate_rules
 from pytest_oracle.scorer import score_function
 
 HF_ROWS_URL = "https://datasets-server.huggingface.co/rows"
+GH_API_URL = "https://api.github.com"
+AGENT_SIGNALS: tuple[str, ...] = (
+    "copilot",
+    "codex",
+    "claude",
+    "cursor",
+    "devin",
+    "jules",
+    "swe-agent",
+    "openai",
+    "anthropic",
+)
 
 
 def is_pytest_filename(filename: str) -> bool:
@@ -46,30 +61,69 @@ def reconstruct_added_file(patch: str) -> str | None:
     return (source + "\n") if source else None
 
 
-def fetch_hf_page(dataset: str, config: str, split: str, offset: int, length: int) -> list[dict]:
-    params = urllib.parse.urlencode(
-        {
-            "dataset": dataset,
-            "config": config,
-            "split": split,
-            "offset": offset,
-            "length": length,
-        }
-    )
-    url = f"{HF_ROWS_URL}?{params}"
-    req = urllib.request.Request(url, headers={"User-Agent": "pytest-oracle-eval/0.1"})
+def _http_json(url: str, *, github: bool = False) -> object:
+    headers = {"User-Agent": "pytest-oracle-eval/0.1"}
+    if github:
+        headers["Accept"] = "application/vnd.github+json"
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=20) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    return [item["row"] for item in payload.get("rows", [])]
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _detect_agent_signal(pr: dict) -> str | None:
+    haystack = " ".join(
+        [
+            str((pr.get("user") or {}).get("login") or ""),
+            str(pr.get("title") or ""),
+            str((pr.get("head") or {}).get("ref") or ""),
+            str(pr.get("body") or "")[:400],
+        ]
+    ).lower()
+    for sig in AGENT_SIGNALS:
+        if sig in haystack:
+            return sig
+    return None
+
+
+def fetch_python_repos(dataset: str, max_repos: int, *, repo_offset: int = 0) -> list[str]:
+    repos: list[str] = []
+    skipped = 0
+    offset = 0
+    while len(repos) < max_repos and offset < 1000:
+        params = urllib.parse.urlencode(
+            {"dataset": dataset, "config": "repository", "split": "train", "offset": offset, "length": 100}
+        )
+        payload = _http_json(f"{HF_ROWS_URL}?{params}")
+        rows = payload.get("rows", []) if isinstance(payload, dict) else []
+        if not rows:
+            break
+        for item in rows:
+            row = item.get("row", {})
+            if row.get("language") == "Python" and row.get("full_name"):
+                if skipped < repo_offset:
+                    skipped += 1
+                    continue
+                repos.append(str(row["full_name"]))
+                if len(repos) >= max_repos:
+                    break
+        offset += 100
+    return repos
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fetch a curated pytest sample from hao-li/AIDev.")
+    parser = argparse.ArgumentParser(description="Fetch a curated pytest sample from hao-li/AIDev Python repos.")
     parser.add_argument("--dataset", default="hao-li/AIDev")
-    parser.add_argument("--config", default="pr_commit_details")
-    parser.add_argument("--split", default="train")
-    parser.add_argument("--target-files", type=int, default=15, help="Number of valid pytest files to collect.")
-    parser.add_argument("--max-rows", type=int, default=2000, help="Maximum dataset rows to scan.")
+    parser.add_argument("--target-files", type=int, default=10, help="Number of valid pytest files to collect.")
+    parser.add_argument("--max-repos", type=int, default=20, help="Maximum AIDev Python repositories to inspect.")
+    parser.add_argument("--repo-offset", type=int, default=0, help="Skip the first N Python repos already scanned.")
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="Merge newly fetched files into existing manifest instead of overwriting.",
+    )
     parser.add_argument("--out-dir", type=Path, default=Path("eval/aidev_sample"))
     parser.add_argument("--manifest", type=Path, default=Path("eval/aidev_labels.json"))
     args = parser.parse_args(argv)
@@ -79,7 +133,10 @@ def main(argv: list[str] | None = None) -> int:
     args.manifest.parent.mkdir(parents=True, exist_ok=True)
 
     stats = {
-        "rows_scanned": 0,
+        "repo_offset": args.repo_offset,
+        "repos_scanned": 0,
+        "prs_scanned": 0,
+        "agent_prs_found": 0,
         "skipped_non_added": 0,
         "skipped_non_pytest_name": 0,
         "skipped_empty_or_syntax_error": 0,
@@ -89,93 +146,114 @@ def main(argv: list[str] | None = None) -> int:
     }
     saved_files: list[str] = []
     label_rows: list[dict] = []
-    seen_pr_files: set[tuple[str, str]] = set()
+    existing_files: set[str] = set()
+    if args.append and args.manifest.is_file():
+        prev = json.loads(args.manifest.read_text(encoding="utf-8"))
+        saved_files = list(prev.get("test_files", []))
+        label_rows = list(prev.get("labels", []))
+        existing_files = set(saved_files)
 
-    page_size = 100
-    offset = 0
-    while offset < args.max_rows and stats["accepted_files"] < args.target_files:
+    repos = fetch_python_repos(args.dataset, args.max_repos, repo_offset=args.repo_offset)
+    for full_name in repos:
+        if stats["accepted_files"] >= args.target_files:
+            break
+        stats["repos_scanned"] += 1
         try:
-            rows = fetch_hf_page(args.dataset, args.config, args.split, offset, page_size)
+            prs = _http_json(f"{GH_API_URL}/repos/{full_name}/pulls?state=all&per_page=15", github=True)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            print(f"Fetch stopped at offset={offset}: {exc}")
-            break
-        if not rows:
-            break
+            print(f"Skipping repo {full_name}: {exc}")
+            continue
+        if not isinstance(prs, list):
+            continue
 
-        for row in rows:
-            stats["rows_scanned"] += 1
+        # Prefer PRs with explicit AI coding agent signals first.
+        ranked = sorted(prs, key=lambda p: 0 if _detect_agent_signal(p) else 1)
+        for pr in ranked:
             if stats["accepted_files"] >= args.target_files:
                 break
-
-            status = str(row.get("status") or "")
-            filename = str(row.get("filename") or "")
-            pr_id = str(row.get("pr_id") or offset)
-            patch = str(row.get("patch") or "")
-
-            if status != "added":
-                stats["skipped_non_added"] += 1
+            agent_sig = _detect_agent_signal(pr)
+            stats["prs_scanned"] += 1
+            if not agent_sig:
                 continue
-            if not is_pytest_filename(filename):
-                stats["skipped_non_pytest_name"] += 1
-                continue
+            stats["agent_prs_found"] += 1
 
-            dedup_key = (pr_id, filename)
-            if dedup_key in seen_pr_files:
-                continue
-            seen_pr_files.add(dedup_key)
-
-            source = reconstruct_added_file(patch)
-            if not source:
-                stats["skipped_empty_or_syntax_error"] += 1
-                continue
+            pr_num = pr.get("number")
+            pr_url = str(pr.get("html_url") or "")
             try:
-                ast.parse(source)
-            except SyntaxError:
-                stats["skipped_empty_or_syntax_error"] += 1
+                files = _http_json(f"{GH_API_URL}/repos/{full_name}/pulls/{pr_num}/files?per_page=30", github=True)
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+                continue
+            if not isinstance(files, list):
                 continue
 
-            base = filename.rsplit("/", 1)[-1]
-            out_file = args.out_dir / f"pr_{pr_id}_{base}"
-            out_file.write_text(source, encoding="utf-8")
-            rel_posix = out_file.resolve().relative_to(repo_root).as_posix()
+            for fobj in files:
+                if stats["accepted_files"] >= args.target_files:
+                    break
+                filename = str(fobj.get("filename") or "")
+                if fobj.get("status") != "added":
+                    stats["skipped_non_added"] += 1
+                    continue
+                if not is_pytest_filename(filename):
+                    stats["skipped_non_pytest_name"] += 1
+                    continue
 
-            extracted = extract_test_functions(repo_root, [rel_posix], None, [])
-            if not extracted:
-                out_file.unlink(missing_ok=True)
-                stats["skipped_no_test_funcs"] += 1
-                continue
+                source = reconstruct_added_file(str(fobj.get("patch") or ""))
+                if not source:
+                    stats["skipped_empty_or_syntax_error"] += 1
+                    continue
+                try:
+                    ast.parse(source)
+                except SyntaxError:
+                    stats["skipped_empty_or_syntax_error"] += 1
+                    continue
 
-            saved_files.append(rel_posix)
-            stats["accepted_files"] += 1
-            for fn in extracted:
-                oracles, raw = evaluate_rules(fn)
-                rep = score_function(fn, oracles, raw)
-                draft_certain = sorted(
-                    {"W06" if f.rule_id.startswith("W06") else f.rule_id for f in rep.findings if f.status == "certain"}
-                )
-                draft_unknown = sorted(
-                    {"W06" if f.rule_id.startswith("W06") else f.rule_id for f in rep.findings if f.status == "unknown"}
-                )
-                label_rows.append(
-                    {
-                        "file": rel_posix,
-                        "func_name": fn.qualname,
-                        "pr_id": pr_id,
-                        "source_filename": filename,
-                        "certain_rules": [],
-                        "unknown_rules": [],
-                        "draft_predicted_certain": draft_certain,
-                        "draft_predicted_unknown": draft_unknown,
-                        "reviewed": False,
-                    }
-                )
-                stats["accepted_functions"] += 1
+                safe_repo = full_name.replace("/", "_")
+                base = filename.rsplit("/", 1)[-1]
+                out_file = args.out_dir / f"{safe_repo}_pr{pr_num}_{base}"
+                rel_posix = out_file.resolve().relative_to(repo_root).as_posix()
+                if rel_posix in existing_files:
+                    continue
+                out_file.write_text(source, encoding="utf-8")
 
-        offset += page_size
+                extracted = extract_test_functions(repo_root, [rel_posix], None, [])
+                if not extracted:
+                    out_file.unlink(missing_ok=True)
+                    stats["skipped_no_test_funcs"] += 1
+                    continue
+
+                existing_files.add(rel_posix)
+                saved_files.append(rel_posix)
+                stats["accepted_files"] += 1
+                for fn in extracted:
+                    oracles, raw = evaluate_rules(fn)
+                    rep = score_function(fn, oracles, raw)
+                    draft_certain = sorted(
+                        {"W06" if f.rule_id.startswith("W06") else f.rule_id for f in rep.findings if f.status == "certain"}
+                    )
+                    draft_unknown = sorted(
+                        {"W06" if f.rule_id.startswith("W06") else f.rule_id for f in rep.findings if f.status == "unknown"}
+                    )
+                    label_rows.append(
+                        {
+                            "file": rel_posix,
+                            "func_name": fn.qualname,
+                            "repo": full_name,
+                            "pr_number": pr_num,
+                            "pr_url": pr_url,
+                            "agent_signal": agent_sig,
+                            "source_filename": filename,
+                            "certain_rules": [],
+                            "unknown_rules": [],
+                            "draft_predicted_certain": draft_certain,
+                            "draft_predicted_unknown": draft_unknown,
+                            "reviewed": False,
+                        }
+                    )
+                    stats["accepted_functions"] += 1
 
     manifest_doc = {
         "target_f1": 0.75,
-        "dataset": f"{args.dataset} ({args.config}/{args.split})",
+        "dataset": f"{args.dataset} (repository -> GitHub agent PR files)",
         "sampling_stats": stats,
         "prod_files": [],
         "test_files": sorted(saved_files),

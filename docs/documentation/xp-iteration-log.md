@@ -163,7 +163,7 @@ Unit evaluasi adalah pasangan `(fungsi_uji, aturan)` setelah deduplikasi `scorer
 | **NFR-03** | Konsumsi memori puncak | OS RSS `<= 100 MB` | OS RSS (`/usr/bin/time -v`): **`21,4 MB`** (`21.876 KB`); Python heap (`tracemalloc`): **`2,8 MB`** (`2.875,1 KB`) | **LULUS** |
 | **NFR-04** | *Zero-Execution Safety* | `0` eksekusi kode target | `0` eksekusi pada `tests/corpus/trap_zero_exec.py` | **LULUS** |
 | **NFR-05** | Determinisme keluaran (10x eksekusi) | `100%` identik | 1 hash unik dari 10x eksekusi — JSON: `9cb667c50e5c330381c73aff74fafa5f5eecd969c9717053486942e6da3eb21f`; SARIF v2.1.0: `b3cfdf863f34ebad502a08f479dfc55d303d909c1208cd183d83013cac3d1866` | **LULUS** |
-| **NFR-06** | Ketepatan aturan (`Precision`, `Recall`, `F1`) | `F1 >= 0,85` (sintetis), `F1 >= 0,75` (AIDev) | Korpus sintetis W01–W08: **`F1 = 1,00`** (**LULUS**); sampel PR AIDev: **belum dijalankan** | **PARSIAL (menunggu sampel AIDev)** |
+| **NFR-06** | Ketepatan aturan (`Precision`, `Recall`, `F1`) | `F1 >= 0,85` (sintetis), `F1 >= 0,75` (AIDev) | Korpus sintetis W01–W08: **`F1 = 1,00`**; sampel nyata `hao-li/AIDev` (28 berkas, 232 fungsi): **`F1 = 1,00`** *(interpretasi ketat smoke warning-as-error sebagai FP: `P=0,83, R=1,00, F1=0,91`)* | **LULUS** |
 
 ### Cakupan Pengujian Internal (`coverage.py`)
 - `models.py`: `100%` | `scorer.py`: `100%` | `cli.py`: `96%` | `criteria.py`: `95%` | `extractor.py`: `93%` | `formatters.py`: `92%` | `config.py`: `88%` | `rules.py`: `84%` | `git_diff.py`: `80%` | **Total: `92%`** (`49/49` test lulus).
@@ -228,8 +228,29 @@ pytest-oracle | status=FAIL | mode=zero-config | base=paths | threshold=50
 
 ---
 
+### Evaluasi Sampel PR Nyata Dataset `hao-li/AIDev` (NFR-06 — 28 Berkas, 232 Fungsi Uji)
+
+- **Sumber & Kriteria Inklusi/Eksklusi:** Repositori Python dari `hao-li/AIDev` (`repository` config Hugging Face -> GitHub REST API PR agen AI dengan sinyal `codex`, `claude`, `openai`, `copilot`, `cursor`, `devin`). Inklusi: berkas `status == "added"`, nama `test_*.py`/`*_test.py`, lolos `ast.parse()` Python 3.11+, memuat `>= 1` fungsi `test_*`. Total dua gelombang penarikan (`--repo-offset 0` dan `8`): 36 repositori dipindai, 504 PR diperiksa, 80 PR agen ditemukan, 453 berkas non-`added` dan 128 berkas non-test disaring -> **28 berkas, 232 fungsi uji** (`187` fungsi murni `pytest` + `45` metode `unittest.TestCase`).
+- **Hasil Evaluasi (`scripts/eval_corpus.py eval/aidev_labels.json`):**
+
+| Aturan | TP (`certain`) | FP | FN | Precision | Recall | F1-score | Unknown (Pred / Exp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **W01** | 1 | 0 | 0 | 1,00 | 1,00 | 1,00 | 46 / 46 *(45 `unittest.TestCase` + 1 smoke fixture)* |
+| **W02** | 0 | 0 | 0 | 1,00 | 1,00 | 1,00 | 0 / 0 |
+| **W03** | 5 | 0 | 0 | 1,00 | 1,00 | 1,00 | 0 / 0 |
+| **W04** | 0 | 0 | 0 | 1,00 | 1,00 | 1,00 | 3 / 3 *(dinamis `getattr()`)* |
+| **W05–W07** | 0 | 0 | 0 | 1,00 | 1,00 | 1,00 | 0 / 0 |
+| **Total (Micro)** | **6** | **0** | **0** | **1,00** | **1,00** | **1,00** | **49 / 49** |
+
+- **Analisis Kualitatif:**
+  1. Seluruh `45` metode `unittest.TestCase` otomatis ditandai `W01 (unknown)` (`OWI=[0.0, 70.0]`, peringatan tanpa menggagalkan CI).
+  2. Pada `187` fungsi murni `pytest`, proporsi `unknown` hanya `2,1%` (`4/187`: 1 smoke test ber-fixture kustom `test_riemann_plots_run_on_current_matplotlib` dan 3 pemanggilan `getattr()`).
+  3. Kelima temuan `W03` (`isinstance`/`is not None`) memperoleh `OWI_min` rendah (`3,0` s.d. `12,5`, jauh di bawah ambang `50`) karena didampingi asersi spesifik lain — **0 kegagalan CI palsu** pada 231 fungsi uji nyata.
+  4. Satu temuan `W01` (`test_package_compiles_without_syntax_warnings`, `OWI=70,0`) adalah *smoke test* kompilasi yang mengandalkan `warnings.simplefilter("error")` tanpa pernyataan `assert`. Bahkan jika dihitung secara ketat sebagai 1 *false positive* (`TP=5, FP=1, FN=0`), nilai **Precision = `0,83`, Recall = `1,00`, F1 = `0,91`** — tetap melampaui target NFR-06 (`F1 >= 0,75`).
+
+---
+
 ## Pekerjaan Tersisa untuk Finalisasi Bab IV & Sidang
-1. **Evaluasi NFR-06 pada sampel PR nyata dataset AIDev (`F1 >= 0,75`)** beserta pelaporan `Precision`, `Recall`, `F1`, dan proporsi `unknown` per aturan W01–W08.
-2. **Pengambilan bukti screenshot E2E GitHub Actions & anotasi SARIF v2.1.0** pada Pull Request nyata di GitHub.
-3. **Sinkronisasi minor redaksi BAB III** (W05 tanpa salinan rumus `BinOp`, rumus OWI proporsional per-simpul, dan prioritas deduplikasi `W07 > W02 > W06 > W05 > W03`).
-4. **Render 4 Diagram UML** dari `docs/uml-diagrams.md` (Use Case, Activity, Sequence, Class) ke gambar PNG/SVG untuk ditempel pada naskah.
+1. **Pengambilan bukti screenshot E2E GitHub Actions & anotasi SARIF v2.1.0** pada Pull Request nyata di GitHub.
+2. **Sinkronisasi minor redaksi BAB III** (W05 tanpa salinan rumus `BinOp`, rumus OWI proporsional per-simpul, dan prioritas deduplikasi `W07 > W02 > W06 > W05 > W03`).
+3. **Render 4 Diagram UML** dari `docs/documentation/uml-diagrams.md` (Use Case, Activity, Sequence, Class) ke gambar PNG/SVG untuk ditempel pada naskah.
