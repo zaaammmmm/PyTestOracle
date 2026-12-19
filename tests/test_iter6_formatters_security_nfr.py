@@ -295,6 +295,52 @@ class TestSecurityDeterminismAndNFR(unittest.TestCase):
         checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout"))
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
 
+    def test_e2e_precommit_cached_blocks_weak_commit_and_passes_strong_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for cmd in (
+                ["git", "init", "-b", "main"],
+                ["git", "config", "user.email", "t@example.com"],
+                ["git", "config", "user.name", "T"],
+            ):
+                subprocess.run(cmd, cwd=repo, shell=False, check=True, capture_output=True)
+
+            (repo / "src").mkdir()
+            (repo / "tests").mkdir()
+            (repo / "src" / "math_ops.py").write_text("def double(x):\n    return x * 2\n", encoding="utf-8")
+            (repo / "tests" / "test_math.py").write_text(
+                "from src.math_ops import double\n\ndef test_double():\n    assert double(3) == 6\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, shell=False, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, shell=False, check=True, capture_output=True)
+
+            # 1. Stage a weak test (W02 tuple silent pass) -> pre-commit (`--cached`) blocks with exit 1
+            (repo / "tests" / "test_math.py").write_text(
+                "from src.math_ops import double\n\n"
+                "def test_double():\n    assert double(3) == 6\n\n"
+                "def test_weak():\n    assert (double(4) == 8, 'wrong')\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "tests/test_math.py"], cwd=repo, shell=False, check=True, capture_output=True)
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                blocked_code = main(["--cached", "--format", "json"], cwd=repo)
+            self.assertEqual(blocked_code, 1)
+
+            # 2. Fix staged test -> pre-commit (`--cached`) passes with exit 0
+            (repo / "tests" / "test_math.py").write_text(
+                "from src.math_ops import double\n\n"
+                "def test_double():\n    assert double(3) == 6\n\n"
+                "def test_weak():\n    assert double(4) == 8, 'wrong'\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "tests/test_math.py"], cwd=repo, shell=False, check=True, capture_output=True)
+            buf = StringIO()
+            with patch("sys.stdout", buf):
+                passed_code = main(["--cached", "--format", "json"], cwd=repo)
+            self.assertEqual(passed_code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
