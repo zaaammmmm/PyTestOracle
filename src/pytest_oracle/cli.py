@@ -8,7 +8,13 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from pytest_oracle.config import ConfigError, OracleConfig, load_config, load_criteria
+from pytest_oracle.config import ConfigError, CriteriaSpec, OracleConfig, load_config, load_criteria
+from pytest_oracle.criteria import (
+    evaluate_criteria,
+    has_w08_gate_failure,
+    tests_allowing_type_or_presence,
+    zero_config_criteria_results,
+)
 from pytest_oracle.extractor import (
     ParseError,
     extract_production_targets,
@@ -111,6 +117,10 @@ def _render_output(
             f"  - {fn.file}:{fn.lineno} {fn.func_name} "
             f"OWI=[{fn.owi_min:.1f}, {fn.owi_max:.1f}] [targets: {targets}] -> {rules}"
         )
+    if report.criteria_results:
+        lines.append(f"Criteria W08 ({len(report.criteria_results)}):")
+        for crit in report.criteria_results:
+            lines.append(f"  - {crit.id} ({crit.kind}): {crit.status} — {crit.reason}")
     return "\n".join(lines) + "\n"
 
 
@@ -133,16 +143,17 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
 
         # Mode detection: Zero-Config vs Spec-Driven.
         mode: ReportMode = "zero-config"
+        criteria_spec: CriteriaSpec | None = None
         if args.criteria is not None:
             criteria_path = Path(args.criteria)
             if not criteria_path.is_absolute():
                 criteria_path = (work_dir / criteria_path).resolve()
-            load_criteria(criteria_path)
+            criteria_spec = load_criteria(criteria_path)
             mode = "spec-driven"
         else:
             default_criteria = repo_root / cfg.criteria_file
             if default_criteria.is_file():
-                load_criteria(default_criteria)
+                criteria_spec = load_criteria(default_criteria)
                 mode = "spec-driven"
 
         changed_lines_map: dict[str, set[int]] | None = None
@@ -176,16 +187,32 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
             prod_targets,
         )
 
+        allow_shallow: set[tuple[str, str]] = set()
+        if criteria_spec is not None:
+            # Suite-level scan for W08 so unchanged linked tests are never falsely uncovered.
+            suite_files = list_all_test_files(repo_root, cfg.test_patterns)
+            if args.paths:
+                suite_files = sorted(set(suite_files) | set(target_files))
+            suite_tests = extract_test_functions(repo_root, suite_files, None, prod_targets)
+            allow_shallow = tests_allowing_type_or_presence(criteria_spec, suite_tests)
+            criteria_results = evaluate_criteria(criteria_spec, suite_tests, prod_targets=prod_targets)
+        else:
+            criteria_results = zero_config_criteria_results()
+
     except (ConfigError, GitError, ParseError) as exc:
         print(f"pytest-oracle error: {exc}", file=sys.stderr)
         return 2
 
     function_reports: list[FunctionReport] = []
     for fn in extracted_tests:
-        oracles, raw_findings = evaluate_rules(fn, prod_targets=prod_targets)
+        oracles, raw_findings = evaluate_rules(
+            fn,
+            prod_targets=prod_targets,
+            allow_type_or_presence=(fn.file, fn.qualname) in allow_shallow,
+        )
         function_reports.append(score_function(fn, oracles, raw_findings))
 
-    gate_failed = any(fn.owi_min >= threshold for fn in function_reports)
+    gate_failed = any(fn.owi_min >= threshold for fn in function_reports) or has_w08_gate_failure(criteria_results)
     exit_code: ExitCode = 1 if gate_failed else 0
 
     report = Report(
@@ -193,7 +220,7 @@ def main(argv: list[str] | None = None, *, cwd: Path | None = None) -> int:
         base_ref=base_label,
         threshold=threshold,
         functions=function_reports,
-        criteria_results=[],
+        criteria_results=criteria_results,
         exit_code=exit_code,
     )
 
