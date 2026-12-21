@@ -250,7 +250,17 @@ pytest-oracle | status=FAIL | mode=zero-config | base=paths | threshold=50
 
 ---
 
-## Pekerjaan Tersisa untuk Finalisasi Bab IV & Sidang
-1. **Pengambilan bukti screenshot E2E GitHub Actions & anotasi SARIF v2.1.0** pada Pull Request nyata di GitHub.
-2. **Sinkronisasi minor redaksi BAB III** (W05 tanpa salinan rumus `BinOp`, rumus OWI proporsional per-simpul, dan prioritas deduplikasi `W07 > W02 > W06 > W05 > W03`).
-3. **Render 4 Diagram UML** dari `docs/documentation/uml-diagrams.md` (Use Case, Activity, Sequence, Class) ke gambar PNG/SVG untuk ditempel pada naskah.
+## Bukti E2E GitHub Actions & OASIS SARIF v2.1.0 (Skenario 3.3.2 — Terverifikasi)
+
+Uji coba PR #3 (`demo/sarif-check -> main`) dengan berkas uji lemah `tests/test_sarif_demo.py` (`W02` pada baris 2 dan `W01` pada baris 4–5) menghasilkan kegagalan *quality gate* (`exit 1` dalam `19s`) serta 2 alert SARIF v2.1.0 (`Error`) dari `PyTestOracle`:
+
+- `docs/result/Screenshot from 2026-12-20 01-52-00.png`: Anotasi inline `github-advanced-security[bot]` pada tab *Files changed* PR #3 (`W02` baris 2 `OWI=[65.0, 65.0]` dan `W01` baris 4–5 `OWI=[70.0, 70.0]`).
+- `docs/result/Screenshot from 2026-12-20 01-54-07.png`: Daftar 2 alert terbuka pada *Security -> Code scanning* (`is:open pr:3`) terdeteksi oleh `PyTestOracle`.
+- `docs/result/Screenshot from 2026-12-20 01-54-50.png`: Detail Alert `#36` (`Rule ID: W01`, `Severity: Error`, sorotan baris 4–5 + saran perbaikan).
+- `docs/result/Screenshot from 2026-12-20 01-55-00.png`: Detail Alert `#35` (`Rule ID: W02`, `Severity: Error`, sorotan baris 2 + saran perbaikan).
+
+---
+
+## Pekerjaan Tersisa untuk Finalisasi Naskah Skripsi
+1. **Sinkronisasi minor redaksi BAB III** (W05 tanpa salinan rumus `BinOp`, rumus OWI 3 bentuk, dan prioritas deduplikasi `W07 > W02 > W06 > W05 > W03`).
+2. **Render 4 Diagram UML** dari `docs/documentation/uml-diagrams.md` (Use Case, Activity, Sequence, Class) ke gambar PNG/SVG untuk ditempel pada naskah.

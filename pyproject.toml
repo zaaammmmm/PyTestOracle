@@ -8,12 +8,28 @@ version = "0.1.0"
 description = "Zero-execution static analyzer for test oracle weakness in Python pytest unit tests"
 readme = "README.md"
 license = { file = "LICENSE" }
+authors = [{ name = "Ahmad Zamroni Trikarta", email = "23106050017@student.uin-suka.ac.id" }]
 requires-python = ">=3.11"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
     "rich>=13.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/zaaammmmm/PyTestOracle"
+Repository = "https://github.com/zaaammmmm/PyTestOracle"
+Issues = "https://github.com/zaaammmmm/PyTestOracle/issues"
 
 [project.optional-dependencies]
 dev = [

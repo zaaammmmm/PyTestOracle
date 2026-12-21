@@ -6,6 +6,16 @@ Built with Python 3.11+ standard `ast` and `git diff` — never imports or execu
 
 ## Installation
 
+From GitHub:
+
+```bash
+pip install git+https://github.com/zaaammmmm/PyTestOracle.git
+# or isolated global CLI:
+pipx install git+https://github.com/zaaammmmm/PyTestOracle.git
+```
+
+Local development:
+
 ```bash
 pip install -e ".[dev]"
 ```
@@ -83,7 +93,7 @@ Add to `.pre-commit-config.yaml`:
 
 ```yaml
 repos:
-  - repo: https://github.com/your-org/PyTestOracle
+  - repo: https://github.com/zaaammmmm/PyTestOracle
     rev: main
     hooks:
       - id: pytest-oracle
@@ -91,7 +101,7 @@ repos:
 
 ## GitHub Actions (SARIF v2.1.0)
 
-See [`.github/workflows/pytest-oracle.yml`](.github/workflows/pytest-oracle.yml). Remember `fetch-depth: 0` on `actions/checkout` so `git merge-base` resolves cleanly.
+See [`.github/workflows/pytest-oracle.yml`](.github/workflows/pytest-oracle.yml). For external repositories, replace `pip install .` with `pip install git+https://github.com/zaaammmmm/PyTestOracle.git` and keep `fetch-depth: 0` on `actions/checkout` so `git merge-base` resolves cleanly.
 
 ## Exit Codes
 

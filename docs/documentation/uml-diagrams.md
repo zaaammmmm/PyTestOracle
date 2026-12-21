@@ -33,10 +33,10 @@ flowchart LR
     CI --> UC5
     CI --> UC6
 
-    UC1 -. "<<include>>" .-> UC2
-    UC2 -. "<<include>>" .-> UC3
-    UC3 -. "<<include>>" .-> UC6
-    UC4 -. "<<extend>> (jika criteria.yaml ada)" .-> UC3
+    UC1 -. "«include»" .-> UC2
+    UC2 -. "«include»" .-> UC3
+    UC3 -. "«include»" .-> UC6
+    UC4 -. "«extend» (jika criteria.yaml ada)" .-> UC3
 ```
 
 ---

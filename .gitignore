@@ -36,3 +36,6 @@ venv/
 .coverage
 coverage.xml
 htmlcov/
+
+# Evaluation results
+result/
