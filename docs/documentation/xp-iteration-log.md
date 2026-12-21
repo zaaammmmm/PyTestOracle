@@ -2,7 +2,6 @@
 
 Dokumen ini merangkum catatan faktual pengembangan **PyTestOracle (`pytest-oracle`)** lintas **Fase 0 (Audit Desain)** dan **6 Iterasi XP (`US-01` s.d. `US-06`)** berdasarkan riwayat komit Git, kode sumber, hasil *Test-Driven Development* (TDD), audit kode tiap iterasi, serta verifikasi Kebutuhan Non-Fungsional (NFR).
 
-- **Repositori Lokal:** `/home/zaaammm/Documents/PyTestOracle`
 - **Lingkungan Uji:** Linux, Python `3.12.3`, `pytest 9.2.0`, `coverage 7.18.0`, `pydantic 2.14.4`, `PyYAML 6.0.5`, `rich 15.0.0`, `jsonschema 4.26.0`
 - **Baseline Spesifikasi:** `docs/PRD.md` v1.1 (Kontrak Audit Terkunci)
 - **Komit Merge Akhir (`main`):** `17928c4` (`Merge pull request from zaaammmmm/development`)

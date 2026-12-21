@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Zero-execution static analyzer for test oracle weakness in Python pytest unit tests"
 readme = "README.md"
 license = { file = "LICENSE" }
-authors = [{ name = "Ahmad Zamroni Trikarta", email = "23106050017@student.uin-suka.ac.id" }]
+authors = [{ name = "Ahmad Zamroni Trikarta" }]
 requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 4 - Beta",
