@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from pytest_oracle import __version__
 from pytest_oracle.config import ConfigError, CriteriaSpec, OracleConfig, load_config, load_criteria
 from pytest_oracle.criteria import (
     evaluate_criteria,
@@ -37,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="pytest-oracle",
         description="Static analyzer for test oracle weakness in Python pytest unit tests.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--base", default=None, help="Git base reference for diff comparison.")
     parser.add_argument("--paths", nargs="+", default=None, help="Explicit Python test file paths to analyze.")
     parser.add_argument(

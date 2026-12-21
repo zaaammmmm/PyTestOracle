@@ -309,6 +309,18 @@ class TestGitDiff(unittest.TestCase):
             self.assertEqual(label, "HEAD (cached)")
             self.assertEqual(list(changed.keys()), ["tests/test_staged.py"])
 
+    def test_mnemonic_prefix_git_config_does_not_corrupt_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_repo(repo)
+            _git(repo, "config", "diff.mnemonicPrefix", "true")
+            (repo / "tests" / "test_app.py").write_text(
+                "def test_add():\n    assert 1 == 1\n",
+                encoding="utf-8",
+            )
+            _, changed = collect_changed_lines(repo)
+            self.assertIn("tests/test_app.py", changed)
+
     def test_outside_git_repo_raises_git_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(GitError):
@@ -377,6 +389,13 @@ class TestCLIIteration1(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertEqual(len(payload["functions"]), 1)
             self.assertTrue(payload["functions"][0]["file"].endswith("test_ext.py"))
+
+    def test_version_flag_outputs_package_version(self) -> None:
+        stdout = StringIO()
+        with patch("sys.stdout", stdout), self.assertRaises(SystemExit) as ctx:
+            main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("pytest-oracle", stdout.getvalue())
 
 
 if __name__ == "__main__":

@@ -140,6 +140,10 @@ class TestFormattersAndSarifSchema(unittest.TestCase):
             self.assertEqual(code, 1)
             sarif = json.loads(buf.getvalue())
             jsonschema.validate(instance=sarif, schema=SARIF_210_SCHEMA)
+            self.assertEqual(
+                sarif["runs"][0]["tool"]["driver"]["informationUri"],
+                "https://github.com/zaaammmmm/PyTestOracle",
+            )
             declared_rules = {r["id"] for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
             used_rules = {r["ruleId"] for r in sarif["runs"][0]["results"]}
             self.assertTrue(used_rules.issubset(declared_rules))

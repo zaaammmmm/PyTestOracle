@@ -41,6 +41,7 @@ pytest-oracle --all                        # scan all tests without git diff
 pytest-oracle --base origin/main           # override git base ref
 pytest-oracle --criteria criteria.yaml     # enable spec-driven mode (W08)
 pytest-oracle --threshold 50               # fail gate when OWI_min >= threshold
+pytest-oracle --version                    # print installed version
 ```
 
 ## Rules (W01–W08)
@@ -108,3 +109,10 @@ See [`.github/workflows/pytest-oracle.yml`](.github/workflows/pytest-oracle.yml)
 - `0`: All analyzed functions have `OWI_min < threshold` and no `boundary`/`negative` W08 criteria are `uncovered` (`unknown` findings emit warnings only).
 - `1`: Policy gate violated (`OWI_min >= threshold` or `boundary`/`negative` W08 `uncovered`).
 - `2`: Usage, Git, `SyntaxError`, or config/YAML validation error.
+
+## Scope & Limitations
+
+- `--all` and `--paths` do not diff production code, so target-pairing rules (`W04`, `W06b`, `W06c`) only run in Git-diff mode.
+- Helper resolution is 1-level within the same file/class; assertions inside `conftest.py` or external helper modules are not followed.
+- `unittest.TestCase` classes are reported as `unknown` (`W01`) rather than failing the gate.
+- Repositories using non-default test directories or base branches (other than `main`/`master`/`develop`) should set `test_patterns` and `base_branch` in `[tool.pytest_oracle]`.

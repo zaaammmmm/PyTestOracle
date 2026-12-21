@@ -9,7 +9,14 @@ from functools import lru_cache
 from pathlib import Path
 
 GIT_TIMEOUT_SECONDS = 10
-DEFAULT_BASE_CANDIDATES: tuple[str, ...] = ("main", "master", "origin/main", "origin/master")
+DEFAULT_BASE_CANDIDATES: tuple[str, ...] = (
+    "main",
+    "master",
+    "origin/main",
+    "origin/master",
+    "develop",
+    "origin/develop",
+)
 SKIP_DIRS: frozenset[str] = frozenset({".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"})
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -22,7 +29,7 @@ class GitError(RuntimeError):
 def _run_git(args: list[str], cwd: Path, timeout: int = GIT_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-c", "core.quotepath=false", *args],
+            ["git", "-c", "core.quotepath=false", "-c", "diff.mnemonicPrefix=false", *args],
             cwd=cwd,
             shell=False,
             capture_output=True,

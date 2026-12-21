@@ -166,7 +166,7 @@ def render_sarif(report: Report, *, criteria_uri: str = "criteria.yaml") -> str:
                     "driver": {
                         "name": "PyTestOracle",
                         "version": __version__,
-                        "informationUri": "https://github.com/pytest-oracle/pytest-oracle",
+                        "informationUri": "https://github.com/zaaammmmm/PyTestOracle",
                         "rules": rules_list,
                     }
                 },
@@ -179,6 +179,15 @@ def render_sarif(report: Report, *, criteria_uri: str = "criteria.yaml") -> str:
 
 def _md_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _collect_hints(findings: list[Any]) -> str:
+    seen: list[str] = []
+    for finding in findings:
+        hint = RULE_METADATA.get(finding.rule_id, {}).get("hint")
+        if hint and hint not in seen:
+            seen.append(hint)
+    return "; ".join(seen) if seen else "-"
 
 
 def render_markdown(report: Report) -> str:
@@ -208,8 +217,8 @@ def render_markdown(report: Report) -> str:
                 lines.append(f"| {loc} | `{fn.func_name}` | {owi} | clean | - |")
             else:
                 rules = ", ".join(f"`{f.rule_id}` ({f.status})" for f in fn.findings)
-                first_hint = _md_cell(RULE_METADATA.get(fn.findings[0].rule_id, {}).get("hint", "-"))
-                lines.append(f"| {loc} | `{_md_cell(fn.func_name)}` | {owi} | {rules} | {first_hint} |")
+                hints = _md_cell(_collect_hints(fn.findings))
+                lines.append(f"| {loc} | `{_md_cell(fn.func_name)}` | {owi} | {rules} | {hints} |")
 
     if report.criteria_results:
         lines.extend(
@@ -273,7 +282,7 @@ def render_rich(report: Report, *, use_color: bool = False) -> str:
             table.add_row(loc, fn.func_name, owi, "[green]clean[/green]", "-")
         else:
             rules = ", ".join(f"{f.rule_id}({f.status})@{f.lineno}" for f in fn.findings)
-            hint = RULE_METADATA.get(fn.findings[0].rule_id, {}).get("hint", "-")
+            hint = _collect_hints(fn.findings)
             table.add_row(loc, fn.func_name, owi, rules, hint)
 
     console.print(table)
